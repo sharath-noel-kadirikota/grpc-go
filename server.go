@@ -1719,7 +1719,16 @@ func (s *Server) stop(graceful bool) {
 	}
 
 	if graceful || s.opts.waitForHandlers {
-		s.handlersWG.Wait()
+		// Do not hold s.mu while blocked on handlers: a concurrent Stop() must
+		// be able to acquire it to close the transports. When the caller has
+		// opted in to waiting for handlers, release the lock for the wait.
+		if s.opts.waitForHandlers {
+			s.mu.Unlock()
+			s.handlersWG.Wait()
+			s.mu.Lock()
+		} else {
+			s.handlersWG.Wait()
+		}
 	}
 
 	if s.events != nil {
