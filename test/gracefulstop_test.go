@@ -301,6 +301,53 @@ func (s) TestStopAbortsBlockingGRPCCall(t *testing.T) {
 	<-grpcClientCallReturned
 }
 
+// TestStopAfterGracefulStopWithRunningHandler verifies that Stop() returns when
+// called after GracefulStop() while a handler is still running.
+func (s) TestStopAfterGracefulStopWithRunningHandler(t *testing.T) {
+	handlerStarted := make(chan struct{})
+	release := make(chan struct{})
+	ss := &stubserver.StubServer{
+		UnaryCallF: func(context.Context, *testpb.SimpleRequest) (*testpb.SimpleResponse, error) {
+			close(handlerStarted)
+			<-release
+			return &testpb.SimpleResponse{}, nil
+		},
+	}
+	if err := ss.Start(nil); err != nil {
+		t.Fatalf("StubServer.start failed: %s", err)
+	}
+	t.Cleanup(ss.Stop)
+
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTestTimeout)
+	defer cancel()
+	go ss.Client.UnaryCall(ctx, &testpb.SimpleRequest{})
+	<-handlerStarted
+
+	gracefulDone := make(chan struct{})
+	go func() {
+		ss.S.GracefulStop()
+		close(gracefulDone)
+	}()
+
+	// The handler ignores cancellation, so let it finish shortly after the
+	// forced stop begins.
+	time.AfterFunc(100*time.Millisecond, func() { close(release) })
+
+	stopDone := make(chan struct{})
+	go func() {
+		ss.S.Stop()
+		close(stopDone)
+	}()
+
+	for _, ch := range []chan struct{}{stopDone, gracefulDone} {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for Stop/GracefulStop to return")
+		}
+	}
+}
+
 // TestServeHTTP_GracefulStop verifies that calling GracefulStop on a server
 // using ServeHTTP returns properly.
 func (s) TestServeHTTP_GracefulStop(t *testing.T) {
