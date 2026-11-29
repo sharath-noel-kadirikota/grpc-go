@@ -3204,3 +3204,43 @@ func (s) TestClientTransport_Handle1xxHeaders(t *testing.T) {
 		})
 	}
 }
+
+// noCloseConn is a net.Conn whose Close does not interrupt pending reads,
+// simulating a connection whose peer has silently disappeared.
+type noCloseConn struct {
+	net.Conn
+}
+
+func (noCloseConn) Close() error { return nil }
+
+// TestClose_UnblocksReader verifies that closing the transport does not wait
+// for a blocked read on the underlying connection to fail on its own.
+func (s) TestClose_UnblocksReader(t *testing.T) {
+	var rawConn net.Conn
+	copts := ConnectOptions{
+		Dialer: func(ctx context.Context, addr string) (net.Conn, error) {
+			c, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+			if err != nil {
+				return nil, err
+			}
+			rawConn = c
+			return noCloseConn{Conn: c}, nil
+		},
+	}
+	server, ct, cancel := setUpWithOptions(t, 0, &ServerConfig{}, normal, copts)
+	defer cancel()
+	defer server.stop()
+	defer func() { rawConn.Close() }()
+
+	done := make(chan struct{})
+	go func() {
+		ct.Close(errors.New("test close"))
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(defaultTestTimeout):
+		t.Fatal("Timed out waiting for transport Close to return")
+	}
+}

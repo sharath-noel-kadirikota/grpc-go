@@ -1043,6 +1043,10 @@ func (t *http2Client) Close(err error) {
 		t.logger.Infof("Failed to write a GOAWAY frame as part of connection close after %s. Giving up and closing the transport.", goAwayLoopyWriterTimeout)
 	}
 	t.cancel()
+	// Unblock any pending read on the connection so that the reader goroutine
+	// exits promptly even if the connection is unresponsive and Close does not
+	// interrupt the read.
+	t.conn.SetReadDeadline(time.Now())
 	t.conn.Close()
 	// Waits for the reader and keepalive goroutines to exit before returning to
 	// ensure all resources are cleaned up before Close can return.
